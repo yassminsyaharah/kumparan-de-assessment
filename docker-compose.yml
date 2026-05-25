@@ -1,0 +1,111 @@
+x-airflow-common: &airflow-common
+  image: apache/airflow:2.9.1
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow_db:5432/airflow
+    AIRFLOW__CORE__FERNET_KEY: 'zTmPdT1K-8LQmR2CkzLdBsb8qf9yE4vVp7R3nMKOoA8='
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__WEBSERVER__SECRET_KEY: 'kumparan_secret_key_2026'
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: Asia/Jakarta
+    AIRFLOW_CONN_SOURCE_DB: 'postgresql://kumparan_user:kumparan_pass@source_db:5432/kumparan_db'
+    AIRFLOW_CONN_DW_DB: 'postgresql://dw_user:dw_pass@dw_db:5432/kumparan_dw'
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./utils:/opt/airflow/dags/utils
+    - airflow_logs:/opt/airflow/logs
+  depends_on:
+    airflow_db:
+      condition: service_healthy
+    source_db:
+      condition: service_healthy
+    dw_db:
+      condition: service_healthy
+
+services:
+  source_db:
+    image: postgres:15-alpine
+    container_name: kumparan_source_db
+    environment:
+      POSTGRES_DB: kumparan_db
+      POSTGRES_USER: kumparan_user
+      POSTGRES_PASSWORD: kumparan_pass
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./sql/01_init_source.sql:/docker-entrypoint-initdb.d/01_init_source.sql
+      - source_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kumparan_user -d kumparan_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  dw_db:
+    image: postgres:15-alpine
+    container_name: kumparan_dw_db
+    environment:
+      POSTGRES_DB: kumparan_dw
+      POSTGRES_USER: dw_user
+      POSTGRES_PASSWORD: dw_pass
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./sql/02_init_dw.sql:/docker-entrypoint-initdb.d/02_init_dw.sql
+      - dw_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dw_user -d kumparan_dw"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  airflow_db:
+    image: postgres:15-alpine
+    container_name: kumparan_airflow_db
+    environment:
+      POSTGRES_DB: airflow
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+    volumes:
+      - airflow_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  airflow_init:
+    <<: *airflow-common
+    container_name: kumparan_airflow_init
+    command: bash -c "airflow db migrate && airflow users create --username admin --password admin --firstname Admin --lastname User --role Admin --email admin@kumparan.com"
+    restart: "no"
+
+  airflow_scheduler:
+    <<: *airflow-common
+    container_name: kumparan_airflow_scheduler
+    command: scheduler
+    restart: unless-stopped
+    depends_on:
+      airflow_init:
+        condition: service_completed_successfully
+
+  airflow_webserver:
+    <<: *airflow-common
+    container_name: kumparan_airflow_webserver
+    command: webserver
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    depends_on:
+      airflow_init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+volumes:
+  source_data:
+  dw_data:
+  airflow_db_data:
+  airflow_logs:
